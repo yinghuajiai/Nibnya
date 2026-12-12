@@ -160,12 +160,20 @@ class BiomeMask(
                 val bx = centerX + (px - w / 2.0) * bpp
                 val bz = centerZ + (py - h / 2.0) * bpp
 
-                val id = biomeAt(
+                val (savedId, seedId) = idsAt(
                     bx.toInt(), bz.toInt(),
                     seedGrid, left, top, gridScale, gridN,
                 )
-                if (id < 0) continue          // 群系未知：不盖
-                if (id in hl) continue        // 选中的群系：露出
+                if (savedId < 0 && seedId < 0) continue   // 两边都未知：不盖
+                /*
+                 * 两个来源取**并集**（2026-12-12）。
+                 *
+                 * 存档用的是 Bedrock 原始群系 id，推演用的是 cubiomes 的
+                 * id —— 两套编码并不完全一致。只要有一边认为「这是选中的
+                 * 群系」就露出，否则会出现「推演区亮了、玩家自己走过的
+                 * 同一片樱花林却被盖住」这种自相矛盾的结果。
+                 */
+                if (savedId in hl || seedId in hl) continue
 
                 /*
                  * alpha 只写低 24 位之外的高位会得到「黑色」，
@@ -219,16 +227,15 @@ class BiomeMask(
     }
 
     /**
-     * 取方块坐标的群系 id；-1 表示未知。
+     * 同时取「存档」和「推演」两个群系 id；-1 表示该来源没有数据。
      *
      * ⚠️ 这里**绝不能**回退到 [SeedTerrainSource.biomeAt]。
      * 那是单点 JNI，每次都会重建整套噪声生成器；一个视口有十几万
-     * 采样点，逐点调用会直接把遮罩拖到几十秒 —— 这正是之前
-     * 群系图层「打开后什么都不发生」的根源。
+     * 采样点，逐点调用会直接把遮罩拖到几十秒。
      *
-     * 拿不到就返回 -1（该处不盖遮罩），不为了「补全」而牺牲速度。
+     * 推演值只从已经算好的 `seedGrid` 里取。
      */
-    private fun biomeAt(
+    private fun idsAt(
         bx: Int,
         bz: Int,
         seedGrid: IntArray?,
@@ -236,9 +243,10 @@ class BiomeMask(
         top: Int,
         gridScale: Int,
         gridN: Int,
-    ): Int {
-        savedAt(bx, bz)?.let { if (it >= 0) return it }
+    ): Pair<Int, Int> {
+        val saved = savedAt(bx, bz) ?: -1
 
+        var seed = -1
         if (seedGrid != null && gridN > 0) {
             val gx = (bx - left) / gridScale
             val gz = (bz - top) / gridScale
@@ -246,12 +254,12 @@ class BiomeMask(
                 val idx = gz * gridN + gx
                 if (idx in seedGrid.indices) {
                     val v = seedGrid[idx]
-                    if (v >= 0) return v
+                    if (v >= 0) seed = v
                 }
             }
         }
 
-        return -1
+        return saved to seed
     }
 
     /** 存档里这个位置的群系；没有时返回 null。 */
@@ -278,10 +286,21 @@ class BiomeMask(
         return if (v >= 0) v else null
     }
 
+    /**
+     * 读一个区块的群系。
+     *
+     * ⚠️ 存档里是 **Bedrock** 的 id，必须经 [BiomeIds] 转成 Java id
+     * （2026-12-12）。选择器和配色表都基于 Java 编号 ——
+     * 不转换的话，樱花树林在存档里是 192、在选择器里是 185，
+     * 永远匹配不上，玩家自己走过的区域就会全被盖进遮罩。
+     */
     private fun readChunkBiomes(cx: Int, cz: Int): IntArray? {
         return try {
             val biomes = reader.readChunk(cx, cz, dim)?.biomes ?: return null
-            val arr = IntArray(256) { biomes.ids[it] }
+            val arr = IntArray(256) { k ->
+                val raw = biomes.ids[k]
+                if (raw >= 0) BiomeIds.toJava(raw) else -1
+            }
             if (arr.any { it >= 0 }) arr else null
         } catch (_: Throwable) {
             null

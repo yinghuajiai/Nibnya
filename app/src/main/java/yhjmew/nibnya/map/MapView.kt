@@ -300,6 +300,12 @@ class MapView @JvmOverloads constructor(
     @Volatile
     private var maskBusy = false
 
+    /** 生成当前位图时用的 bpp；缩放变了就要重算。 */
+    private var maskBpp = 0f
+
+    /** 遮罩生成时的视口放大倍数（多算一圈，减少拖动重算）。 */
+    private val BUILD_MARGIN = 1.5f
+
     /** 遮罩诊断日志计数。 */
     private var maskLogCount = 0
 
@@ -326,76 +332,104 @@ class MapView @JvmOverloads constructor(
         val w = width
         val h = height
         val bpp = this.bpp
+        if (w <= 0 || h <= 0 || bpp <= 0f) return
 
-        // 缓存失效条件：筛选变了、首次绘制，或视口位移超过半屏
+        /*
+         * 什么时候重算（2026-12-12 修）：
+         *   ① 筛选变了
+         *   ② 缩放变了（bpp 变了，旧图的比例就不对了）
+         *   ③ 没有位图
+         *   ④ **当前视口超出了位图覆盖范围**
+         *
+         * ① ④ 之外还有一条：位图只覆盖生成时的那块地方。
+         * 之前只在「位移超过半屏」时重算，但绘制又是按世界坐标贴回去的，
+         * 于是拖出去之后边缘露出一圈没盖住的地形 —— 截图里那种
+         * 「一块深色区域 + 四周亮边」就是这么来的。
+         *
+         * 现在改成直接判断「覆盖得住吗」，并且生成时多算 50%，
+         * 只在真正需要时才重算。
+         */
         val key = hl.hashCode()
-        val moved = kotlin.math.abs(centerX - maskCenterX) * bpp > w / 2.0 ||
-            kotlin.math.abs(centerZ - maskCenterZ) * bpp > h / 2.0
+        val needRebuild = maskKey != key ||
+            maskBmp == null ||
+            maskBpp != bpp ||
+            !coversViewport(w, h, bpp)
 
-        if (maskKey != key || moved || maskBmp == null) {
-            if (!maskBusy) {
-                maskKey = key
-                maskBusy = true
-                val cx = centerX
-                val cz = centerZ
-                val bb = bpp
-                val ww = w
-                val hh = h
-                maskPool.execute {
-                    val bmp = try {
-                        mask.build(cx, cz, bb, ww, hh)
-                    } catch (_: Throwable) {
-                        null
+        if (needRebuild && !maskBusy) {
+            maskKey = key
+            maskBpp = bpp
+            maskBusy = true
+            val cx = centerX
+            val cz = centerZ
+            val bb = bpp
+            // 多算一圈：小幅拖动不必重算，也不会露出边界
+            val bw = (w * BUILD_MARGIN).toInt()
+            val bh = (h * BUILD_MARGIN).toInt()
+            maskPool.execute {
+                val bmp = try {
+                    mask.build(cx, cz, bb, bw, bh)
+                } catch (_: Throwable) {
+                    null
+                }
+                post {
+                    maskBmp = bmp
+                    maskBusy = false
+                    /*
+                     * 算不出来时必须留下痕迹。
+                     * 之前失败是完全静默的：用户看到「怎么调都没有
+                     * 遮罩」，日志里也什么都没有，只能靠猜。
+                     */
+                    if (maskLogCount < 6) {
+                        maskLogCount++
+                        val got = if (bmp != null) "有 ${bmp.width}x${bmp.height}" else "无"
+                        yhjmew.nibnya.util.AppLogger.info(
+                            "BiomeMask",
+                            "生成=$got bpp=$bb 请求=${bw}x${bh} 中心=${cx.toInt()},${cz.toInt()}"
+                        )
                     }
-                    post {
-                        maskBmp = bmp
-                        maskCenterX = cx
-                        maskCenterZ = cz
-                        maskBusy = false
-                        /*
-                         * 遮罩算不出来时必须留下痕迹（2026-12-12）。
-                         *
-                         * 之前失败是完全静默的：用户看到「怎么调都没有
-                         * 遮罩」，日志里也什么都没有，只能靠猜。
-                         */
-                        if (maskLogCount < 6) {
-                            maskLogCount++
-                            val got = if (bmp != null) "有 ${bmp.width}x${bmp.height}" else "无"
-                            yhjmew.nibnya.util.AppLogger.info(
-                                "BiomeMask",
-                                "生成=$got bpp=$bb 视口=${ww}x${hh} 中心=${cx.toInt()},${cz.toInt()}"
-                            )
-                        }
-                        invalidate()
-                    }
+                    invalidate()
                 }
             }
         }
 
         val bmp = maskBmp ?: return
-        /*
-         * ⚠️ 这里**不能**因为 blocksPerPixel 为 0 就 return。
-         *
-         * 它是由 build() 写入的，首次绘制时必然还是 0 —— 如果在
-         * 触发重算之前就返回，第一张遮罩永远等不到（用户反馈
-         * 「怎么调都没有任何遮罩」）。
-         *
-         * 正确做法：重算请求已经在上面的 if 里发出，这里只是
-         * 「这一帧有没有图可画」的判断。图存在就说明 build 已经跑完，
-         * blocksPerPixel 也一定已经被写好了。
-         */
-        val bppMask = mask.blocksPerPixel
-        if (bppMask <= 0f) return
+        val mBpp = mask.blocksPerPixel
+        if (mBpp <= 0f) return
 
-        val cxPx = w / 2f
-        val cyPx = h / 2f
-        val sx = cxPx + ((mask.originX - centerX) / bpp).toFloat()
-        val sy = cyPx + ((mask.originZ - centerZ) / bpp).toFloat()
-        val size = bmp.width * bppMask / bpp
+        /*
+         * 把遮罩贴回世界坐标。
+         *
+         * 位图是按「某个方块原点 + 每像素 N 方块」算出来的，
+         * 这里按当前视口反算它在屏幕上的位置。
+         * ⚠️ 不能直接拉伸铺满屏幕：那样地图一平移，遮罩会停在原地。
+         */
+        val sx = w / 2f + ((mask.originX - centerX) / bpp).toFloat()
+        val sy = h / 2f + ((mask.originZ - centerZ) / bpp).toFloat()
+        val size = bmp.width * mBpp / bpp
 
         val dst = android.graphics.RectF(sx, sy, sx + size, sy + size)
         maskPaint.alpha = 255
         canvas.drawBitmap(bmp, null, dst, maskPaint)
+    }
+
+    /** 现有遮罩位图盖得住当前视口吗？ */
+    private fun coversViewport(w: Int, h: Int, bpp: Float): Boolean {
+        val bmp = maskBmp ?: return false
+        val m = biomeMask ?: return false
+        val mBpp = m.blocksPerPixel
+        if (mBpp <= 0f) return false
+
+        val vLeft = centerX - w / 2.0 * bpp
+        val vRight = centerX + w / 2.0 * bpp
+        val vTop = centerZ - h / 2.0 * bpp
+        val vBottom = centerZ + h / 2.0 * bpp
+
+        val mLeft = m.originX.toDouble()
+        val mTop = m.originZ.toDouble()
+        val mRight = mLeft + bmp.width * mBpp
+        val mBottom = mTop + bmp.height * mBpp
+
+        return mLeft <= vLeft && mTop <= vTop && mRight >= vRight && mBottom >= vBottom
     }
 
     fun setBiomeFilter(ids: Set<Int>?) {

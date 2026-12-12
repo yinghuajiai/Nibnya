@@ -527,9 +527,17 @@ class MapSession private constructor(
     fun biomeNameAt(x: Int, z: Int, dim: Int): String? {
         val src = seedSource
         val id = try {
-            ChunkReader(database().rawDb()).readChunk(x shr 4, z shr 4, dim)
+            /*
+             * 存档是 Bedrock id，读出来要转成 Java id 才能查名字
+             * （2026-12-12）。转换失败时退回种子推演。
+             */
+            val raw = ChunkReader(database().rawDb())
+                .readChunk(x shr 4, z shr 4, dim)
                 ?.biomes?.at(x and 15, z and 15)
-                .let { if (it != null && it >= 0) it else src?.biomeAt(x, z) ?: -1 }
+            when {
+                raw != null && raw >= 0 -> BiomeIds.toJava(raw)
+                else -> src?.biomeAt(x, z) ?: -1
+            }
         } catch (_: Throwable) {
             -1
         }
