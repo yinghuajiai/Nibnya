@@ -324,7 +324,7 @@ class MapView @JvmOverloads constructor(
         val h = height
         val bpp = this.bpp
 
-        // 缓存失效条件：筛选变了，或视口位移超过半屏
+        // 缓存失效条件：筛选变了、首次绘制，或视口位移超过半屏
         val key = hl.hashCode()
         val moved = kotlin.math.abs(centerX - maskCenterX) * bpp > w / 2.0 ||
             kotlin.math.abs(centerZ - maskCenterZ) * bpp > h / 2.0
@@ -356,24 +356,25 @@ class MapView @JvmOverloads constructor(
         }
 
         val bmp = maskBmp ?: return
+        /*
+         * ⚠️ 这里**不能**因为 blocksPerPixel 为 0 就 return。
+         *
+         * 它是由 build() 写入的，首次绘制时必然还是 0 —— 如果在
+         * 触发重算之前就返回，第一张遮罩永远等不到（用户反馈
+         * 「怎么调都没有任何遮罩」）。
+         *
+         * 正确做法：重算请求已经在上面的 if 里发出，这里只是
+         * 「这一帧有没有图可画」的判断。图存在就说明 build 已经跑完，
+         * blocksPerPixel 也一定已经被写好了。
+         */
         val bppMask = mask.blocksPerPixel
         if (bppMask <= 0f) return
 
-        /*
-         * 把遮罩贴回世界坐标（2026-12-12 修）。
-         *
-         * 位图是按「某个方块原点 + 每像素 N 方块」算出来的，
-         * 这里按当前视口反算它在屏幕上的位置。
-         *
-         * ⚠️ 不能直接拉伸铺满屏幕：那样地图一平移，遮罩会停在原地，
-         * 灰色盖到错误的群系上（玩家走过的地方本来应该是樱花林，
-         * 却被盖成灰的）。
-         */
         val cxPx = w / 2f
         val cyPx = h / 2f
-        val sx = cxPx + ((mask.originX - centerX) / this.bpp).toFloat()
-        val sy = cyPx + ((mask.originZ - centerZ) / this.bpp).toFloat()
-        val size = (bmp.width * bppMask / this.bpp).toFloat()
+        val sx = cxPx + ((mask.originX - centerX) / bpp).toFloat()
+        val sy = cyPx + ((mask.originZ - centerZ) / bpp).toFloat()
+        val size = bmp.width * bppMask / bpp
 
         val dst = android.graphics.RectF(sx, sy, sx + size, sy + size)
         maskPaint.alpha = 255
