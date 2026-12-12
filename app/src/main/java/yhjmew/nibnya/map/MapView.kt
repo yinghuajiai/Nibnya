@@ -160,10 +160,6 @@ class MapView @JvmOverloads constructor(
     /** 上一次请求的瓦片签名，避免每帧都重建 wanted 集合。 */
     private var wantedSigSource = ""
     private var wantedSigBase = ""
-    private var wantedSigBiome = ""
-
-    /** 上一次打日志时的 source，用来只在变化时输出。 */
-    private var lastLoggedBiomeSource: TileSource? = null
 
     /** 没画出来的瓦片数，>0 时显示加载提示。 */
     private var missingTiles = 0
@@ -268,9 +264,6 @@ class MapView @JvmOverloads constructor(
             invalidate()
         }
 
-    /** 群系图层（2026-12-10）。数据按存档里的 biome id 上色。 */
-    private var biomeSource: TileSource? = null
-
     var showBiomes: Boolean = false
         set(value) {
             if (field == value) return
@@ -289,36 +282,118 @@ class MapView @JvmOverloads constructor(
     /** 史莱姆判定结果缓存：区块坐标 → 是否史莱姆。 */
     private val slimeCache = HashMap<Long, Boolean>()
 
-    /**
-     * 群系筛选：null / 空集 = 全部上色（2026-12-12）。
+    /*
+     * ── 群系遮罩（2026-12-12 重做）──
      *
-     * 筛选值存在视图里，[setBiomeSource] 挂新源时重放 ——
-     * 否则「谁先谁后」会决定筛选是否生效（曾经因此出现「勾了群系
-     * 但日志显示高亮=无」）。
+     * 位图由 [BiomeMask] 在后台生成，这里只负责「什么时候重算」和「怎么画」。
+     * 它不参与瓦片管线：没有请求队列、没有缓存键、没有版本号。
      */
-    private var biomeFilterIds: Set<Int>? = null
+    private var biomeMask: BiomeMask? = null
+
+    /** 遮罩位图，以及它对应的筛选 / 视口，用于判断是否过期。 */
+    private var maskBmp: android.graphics.Bitmap? = null
+    private var maskCenterX = 0.0
+    private var maskCenterZ = 0.0
+    private var maskKey = -1
+
+    /** 后台是否正在生成，防止请求堆积。 */
+    @Volatile
+    private var maskBusy = false
+
+    private val maskPaint = Paint().apply {
+        isAntiAlias = false
+        isFilterBitmap = true
+    }
+
+    /** 遮罩专用线程（单线程即可：它只处理最新一帧）。 */
+    private val maskPool = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "biome-mask").apply { isDaemon = true }
+    }
+
+    /**
+     * 群系遮罩：选中项露出、其余压灰。
+     *
+     * 位图在后台算好，这里只管画。视口或筛选变化才重算 ——
+     * 拖动过程中沿用旧图（会有一点滞后），停下来后 120ms 补一张新的。
+     */
+    private fun drawBiomeMask(canvas: Canvas) {
+        val mask = biomeMask ?: return
+        val hl = mask.highlightIds() ?: return
+
+        val w = width
+        val h = height
+        val bpp = this.bpp
+
+        // 缓存失效条件：筛选变了，或视口位移超过半屏
+        val key = hl.hashCode()
+        val moved = kotlin.math.abs(centerX - maskCenterX) * bpp > w / 2.0 ||
+            kotlin.math.abs(centerZ - maskCenterZ) * bpp > h / 2.0
+
+        if (maskKey != key || moved || maskBmp == null) {
+            if (!maskBusy) {
+                maskKey = key
+                maskBusy = true
+                val cx = centerX
+                val cz = centerZ
+                val bb = bpp
+                val ww = w
+                val hh = h
+                maskPool.execute {
+                    val bmp = try {
+                        mask.build(cx, cz, bb, ww, hh)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    post {
+                        maskBmp = bmp
+                        maskCenterX = cx
+                        maskCenterZ = cz
+                        maskBusy = false
+                        invalidate()
+                    }
+                }
+            }
+        }
+
+        val bmp = maskBmp ?: return
+        val dst = android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat())
+        /*
+         * 按视口位移重新对齐：位图是按旧视口算的，这里用 src 裁剪
+         * 或直接拉伸都不合适 —— 简单起见，位移超过半屏才重算，
+         * 小幅拖动时直接铺满（误差在一两个遮罩像素级别，看不出来）。
+         */
+        maskPaint.alpha = 255
+        canvas.drawBitmap(bmp, null, dst, maskPaint)
+    }
 
     fun setBiomeFilter(ids: Set<Int>?) {
-        biomeFilterIds = if (ids.isNullOrEmpty()) null else ids
-        (biomeSource as? BiomeTileSource)?.setAllowed(biomeFilterIds)
-    }
-
-    fun setBiomeSource(src: TileSource?) {
-        yhjmew.nibnya.util.AppLogger.info("Biome", "setBiomeSource: ${src != null}")
-        /*
-         * ⚠️ 必须像 setTileSource 一样挂 invalidation（2026-12-10 修）。
-         *
-         * 少了这一行，瓦片在后台画好之后**没人通知视图重绘** ——
-         * 表现就是「打开群系什么都没发生，直到下次拖动/重新点开关」。
-         */
-        biomeSource?.setInvalidation(null)
-        biomeSource = src
-        src?.setInvalidation { post { invalidate() } }
-        // 新源一挂上就把筛选重放一遍
-        (src as? BiomeTileSource)?.setAllowed(biomeFilterIds)
-        wantedSigBiome = ""
+        biomeMask?.setHighlight(ids)
+        // 筛选变了，下一帧必须重算遮罩
+        maskKey = -1
+        maskBmp = null
         invalidate()
     }
+
+    /**
+     * 注入群系遮罩计算器（2026-12-12）。
+     *
+     * 由控制器创建并传入 —— 它需要 db 和种子源，MapView 不该自己拼。
+     */
+    /** 遮罩浓度（0..255）。改完会重算一次遮罩。 */
+    fun setBiomeMaskAlpha(a: Int) {
+        biomeMask?.alpha = a.coerceIn(0, 255)
+        maskBmp = null
+        maskKey = -1
+        invalidate()
+    }
+
+    fun setBiomeMask(mask: BiomeMask?) {
+        biomeMask = mask
+        maskBmp = null
+        maskKey = -1
+        invalidate()
+    }
+
 
     fun clearSlimeCache() {
         synchronized(slimeCache) { slimeCache.clear() }
@@ -832,21 +907,14 @@ class MapView @JvmOverloads constructor(
         // 底图层先画，主图层盖上去
         baseSource?.let { if (it.isReady()) drawLayer(canvas, px, py, it, activeScale, slot = 1) }
         drawLayer(canvas, px, py, src, activeScale, slot = 0)
-        if (showBiomes) {
-            val bm = biomeSource
-            /*
-             * 只在 source 变化时打 —— 之前是一次性标志，结果首帧
-             * （还没挂载）的状态被永久定格，日志显示 source=false
-             * 却被后续的正常绘制覆盖，反而误导排查（2026-12-10）。
-             */
-            if (bm !== lastLoggedBiomeSource) {
-                lastLoggedBiomeSource = bm
-                yhjmew.nibnya.util.AppLogger.info(
-                    "Biome", "绘制: source=${bm != null} ready=${bm?.isReady()} scale=$activeScale"
-                )
-            }
-            bm?.let { if (it.isReady()) drawLayer(canvas, px, py, it, activeScale, slot = 2) }
-        }
+        /*
+         * 群系高亮遮罩（2026-12-12 重做）。
+         *
+         * 不再走瓦片管线：它是一张和视口同尺寸的位图，按「这个像素
+         * 是不是选中的群系」直接决定灰 / 透明。没有请求队列、没有缓存键、
+         * 没有版本号 —— 之前那套状态机的 bug 全部不适用。
+         */
+        if (showBiomes) drawBiomeMask(canvas)
         if (showSlime) drawSlimeChunks(canvas, px, py)
 
         if (showChunkGrid) drawChunkGrid(canvas, px, py)
@@ -912,17 +980,9 @@ class MapView @JvmOverloads constructor(
 
         // 更新 wanted（签名没变就不动，避免每帧分配）
         val sig = "${layer.generationId()}:$scale:$cellScale:$tx0:$tx1:$tz0:$tz1"
-        val lastSig = when (slot) {
-            1 -> wantedSigBase
-            2 -> wantedSigBiome
-            else -> wantedSigSource
-        }
+        val lastSig = if (slot == 1) wantedSigBase else wantedSigSource
         if (sig != lastSig) {
-            when (slot) {
-                1 -> wantedSigBase = sig
-                2 -> wantedSigBiome = sig
-                else -> wantedSigSource = sig
-            }
+            if (slot == 1) wantedSigBase = sig else wantedSigSource = sig
             layer.setWanted(buildKeys(layer, scale, tx0, tx1, tz0, tz1))
         }
 

@@ -85,6 +85,9 @@ class MapPageController(
 
     /** 已选的群系 id；空 = 全部（2026-12-12）。 */
     private var biomeFilter: Set<Int> = emptySet()
+
+    /** 遮罩浓度（0..255）。默认 0x8C ≈ 55%，用户可在选择器里调。 */
+    private var biomeMaskAlpha: Int = 0x8C
     private var slimeOn = false
     private var drawerExpanded = false
 
@@ -259,8 +262,8 @@ class MapPageController(
          * 但下次打开应用不显示，得重新点一下」。
          */
         mapView?.let { mv ->
-            // 群系源可能因为「首帧早于 openWorld 的挂载」而缺席，这里补一次
-            session?.let { s -> mv.setBiomeSource(s.biomeSource(currentDim)) }
+            // 遮罩可能因为「首帧早于 openWorld 的挂载」而缺席，这里补一次
+            session?.let { s -> mv.setBiomeMask(s.biomeMask(currentDim)) }
             mv.showEntities = entitiesOn
             mv.showBiomes = biomesOn
             mv.showSlime = slimeOn && currentDim == 0
@@ -671,7 +674,7 @@ class MapPageController(
      */
     private fun loadEntities(s: MapSession, dim: Int) {
         mapView?.setEntities(emptyList())
-        mapView?.setBiomeSource(null)
+        mapView?.setBiomeMask(null)
         activity.lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) {
                 try {
@@ -704,6 +707,11 @@ class MapPageController(
         BiomePickerDialog.show(
             activity,
             biomeFilter,
+            alpha = biomeMaskAlpha,
+            onAlphaPreview = { a ->
+                biomeMaskAlpha = a
+                mapView?.setBiomeMaskAlpha(a)
+            },
             onPreview = { ids ->
                 // 实时预览：勾一下就立刻看到效果
                 mapView?.setBiomeFilter(ids)
@@ -1107,8 +1115,9 @@ class MapPageController(
                     mapView?.centerOn(anchor.first * 16 + 8, anchor.second * 16 + 8)
                     mapView?.setGesturesEnabled(true)
                     setReadoutVisible(true)
-                    mapView?.setBiomeSource(s.biomeSource(currentDim))
+                    mapView?.setBiomeMask(s.biomeMask(currentDim))
                     mapView?.setBiomeFilter(biomeFilter)
+                    mapView?.setBiomeMaskAlpha(biomeMaskAlpha)
                     mapView?.clearVisited()
                     mapView?.clearSlimeCache()
                     mapView?.showSlime = slimeOn && currentDim == 0
@@ -1386,8 +1395,9 @@ class MapPageController(
                      * 必须先切回主页再切回来才恢复（用户 2026-11-28 反馈）。
                      */
                     mapView?.setGesturesEnabled(true)
-                    mapView?.setBiomeSource(s.biomeSource(currentDim))
+                    mapView?.setBiomeMask(s.biomeMask(currentDim))
                     mapView?.setBiomeFilter(biomeFilter)
+                    mapView?.setBiomeMaskAlpha(biomeMaskAlpha)
                     mapView?.clearVisited()
                     mapView?.clearSlimeCache()
                     mapView?.showSlime = slimeOn && currentDim == 0

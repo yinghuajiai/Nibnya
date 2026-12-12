@@ -516,18 +516,40 @@ class MapSession private constructor(
     /** 列探测按需创建 —— 只有传送时才用得上。 */
     private val columnProbe: ColumnProbe by lazy { ColumnProbe(database().rawDb()) }
 
-    /** 每个维度一套群系瓦片源。 */
-    private val biomeSources = HashMap<Int, BiomeTileSource>()
+    /** 每个维度一套群系遮罩（2026-12-12 重做）。 */
+    private val biomeMasks = HashMap<Int, BiomeMask>()
 
-    /** 查某坐标的群系名（长按读数用）。⚠️ 会读库，需 IO 线程。 */
-    fun biomeNameAt(x: Int, z: Int, dim: Int): String? =
-        biomeSource(dim).biomeNameAt(x, z)
+    /**
+     * 查某坐标的群系名（长按读数用）。⚠️ 会读库，需 IO 线程。
+     *
+     * 单点查询，不走遮罩那条路。
+     */
+    fun biomeNameAt(x: Int, z: Int, dim: Int): String? {
+        val src = seedSource
+        val id = try {
+            ChunkReader(database().rawDb()).readChunk(x shr 4, z shr 4, dim)
+                ?.biomes?.at(x and 15, z and 15)
+                .let { if (it != null && it >= 0) it else src?.biomeAt(x, z) ?: -1 }
+        } catch (_: Throwable) {
+            -1
+        }
+        if (id < 0) return null
+        return BiomeColors.nameOf(id) ?: "群系 #$id"
+    }
 
-    /** 取（或创建）该维度的群系图层数据源。 */
+    /**
+     * 取（或创建）该维度的群系遮罩。
+     *
+     * 和以前的瓦片源不同：它不参与地图的瓦片管线，只是一张
+     * 按视口算出来的覆盖位图。
+     */
     @Synchronized
-    fun biomeSource(dim: Int): BiomeTileSource =
-        biomeSources.getOrPut(dim) {
-            BiomeTileSource(database().rawDb()).also { it.setDimension(dim) }
+    fun biomeMask(dim: Int): BiomeMask =
+        biomeMasks.getOrPut(dim) {
+            BiomeMask(database().rawDb()).also {
+                it.dim = dim
+                it.seedSource = seedSource
+            }
         }
 
     /** 每个维度扫一次实体就够。 */

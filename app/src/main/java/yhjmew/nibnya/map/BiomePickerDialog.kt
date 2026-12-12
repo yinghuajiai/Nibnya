@@ -41,6 +41,8 @@ object BiomePickerDialog {
     fun show(
         ctx: Context,
         selected: Set<Int>,
+        alpha: Int = 0x8C,
+        onAlphaPreview: (Int) -> Unit = {},
         onPreview: (Set<Int>) -> Unit,
         onDone: (Set<Int>) -> Unit,
     ) {
@@ -74,6 +76,41 @@ object BiomePickerDialog {
             LinearLayout.LayoutParams.MATCH_PARENT,
             dp(ctx, 340),
         ).apply { topMargin = dp(ctx, 8) })
+
+        /*
+         * ── 遮罩浓度（2026-12-12）──
+         *
+         * 放在列表下方而不是列表里：它只影响观感，和「选哪些群系」
+         * 是两件事。拖动时实时预览，关掉对话框就保持上次的值。
+         */
+        val alphaLabel = TextView(ctx).apply {
+            text = ctx.getString(yhjmew.nibnya.R.string.biome_mask_alpha, alpha * 100 / 255)
+            textSize = 12f
+            setPadding(0, dp(ctx, 10), 0, 0)
+        }
+        root.addView(alphaLabel)
+
+        val alphaBar = android.widget.SeekBar(ctx).apply {
+            max = 255
+            min = 40
+            progress = alpha
+        }
+        alphaBar.setOnSeekBarChangeListener(object :
+            android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, v: Int, fromUser: Boolean) {
+                alphaLabel.text = ctx.getString(
+                    yhjmew.nibnya.R.string.biome_mask_alpha, v * 100 / 255
+                )
+                if (fromUser) onAlphaPreview(v)
+            }
+
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+        })
+        root.addView(alphaBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(ctx, 6) })
 
         // 每行的两个槽位，重绘时复用
         var rowViews = ArrayList<View>()

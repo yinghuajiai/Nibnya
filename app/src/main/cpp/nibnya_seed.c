@@ -616,6 +616,102 @@ Java_yhjmew_nibnya_map_SeedTerrainSource_nativeStats(
 }
 
 /*
+ * 批量取群系 ID（2026-12-12）。
+ *
+ * ## 为什么需要它
+ * 原来的 `nativeBiomeAt` 每调用一次就 new_generator + free ——
+ * 一次要建整套 noisemap。群系图层一块瓦片有 128×128 = 16384 个采样点，
+ * 就是 16384 次重建，实测一块要两秒，用户等不到画面出来。
+ *
+ * 这里复用 `nativeTile` 的思路：**一个 Generator 算一整片**，
+ * 开销降到单次建生成器的水平。
+ *
+ * @param out 预分配的 int[]，长度必须 >= cells*cells；写的是**群系 ID**
+ *            （不是 ARGB）。负数表示该位置无效。
+ * @return 0 成功；负数为错误码（见 ERR_*）
+ *
+ * 坐标是方块坐标，与 nativeTile 一致。
+ */
+JNIEXPORT jint JNICALL
+Java_yhjmew_nibnya_map_SeedTerrainSource_nativeBiomeGrid(
+        JNIEnv *env, jobject thiz,
+        jlong seed, jint mcLevel, jint dim,
+        jint blockX, jint blockZ, jint cells, jint blocksPerCell,
+        jintArray out)
+{
+    (void) thiz;
+
+    if (cells <= 0 || blocksPerCell <= 0) return ERR_BAD_ARG;
+    if (!out) return ERR_BAD_ARG;
+
+    int cdim = bedrock_to_cubiomes_dim(dim);
+    if (cdim == DIM_INVALID) return ERR_BAD_DIM;
+
+    int mc = map_mc((int) mcLevel);
+    if (mc <= MC_UNDEF || mc > MC_NEWEST) return ERR_BAD_VERSION;
+
+    jsize len = (*env)->GetArrayLength(env, out);
+    if (len < (jsize) cells * cells) return ERR_BAD_ARG;
+
+    Generator *g = new_generator(seed, mcLevel, cdim);
+    if (!g) return ERR_BAD_VERSION;
+
+    int scale = blocksPerCell;
+    if (scale != 1 && scale != 4 && scale != 16 && scale != 64 && scale != 256) {
+        free(g);
+        return ERR_BAD_ARG;
+    }
+
+    Range r;
+    r.scale = scale;
+    r.x = (int) floor((double) blockX / scale);
+    r.z = (int) floor((double) blockZ / scale);
+    r.sx = cells;
+    r.sz = cells;
+    r.y = range_y(mc, cdim, scale);
+    r.sy = 1;
+
+    size_t need = getMinCacheSize(g, r.scale, r.sx, 1, r.sz);
+    if (need == 0) {
+        free(g);
+        return ERR_CACHE_SIZE;
+    }
+
+    int *cache = (int *) malloc(need * sizeof(int));
+    if (!cache) {
+        free(g);
+        return ERR_OOM;
+    }
+
+    int err = genBiomes(g, cache, r);
+    if (err != 0) {
+        free(cache);
+        free(g);
+        return ERR_GEN;
+    }
+
+    /*
+     * genBiomes 把结果直接写在 cache 开头 —— 与 nativeTile 的用法一致
+     * （那里就是 cache[i] 直接取色）。不要自己算偏移。
+     */
+    jint *dst = (*env)->GetIntArrayElements(env, out, NULL);
+    if (!dst) {
+        free(cache);
+        free(g);
+        return ERR_JNI;
+    }
+
+    for (int i = 0; i < (int) (r.sx * r.sz); i++) {
+        dst[i] = (jint) cache[i];
+    }
+
+    (*env)->ReleaseIntArrayElements(env, out, dst, 0);
+    free(cache);
+    free(g);
+    return ERR_OK;
+}
+
+/*
  * 单个位置的群系 ID。给将来的结构查找 / 调试用。
  */
 JNIEXPORT jint JNICALL

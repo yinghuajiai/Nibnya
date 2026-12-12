@@ -1286,4 +1286,5 @@ The file will be removed permanently.</string>
     <string name="biome_filter_all">All</string>
     <string name="biome_filter_none">No match</string>
     <string name="biome_filter_count">Biomes (%1$d)</string>
+    <string name="biome_mask_alpha">Mask %1$d%%</string>
 </resources>

@@ -1280,4 +1280,5 @@ ID：%3$s
     <string name="biome_filter_all">全部</string>
     <string name="biome_filter_none">没有匹配的群系</string>
     <string name="biome_filter_count">群系 %1$d 个</string>
+    <string name="biome_mask_alpha">遮罩 %1$d%%</string>
 </resources>

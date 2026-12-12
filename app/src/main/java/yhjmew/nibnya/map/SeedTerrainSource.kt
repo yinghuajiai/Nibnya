@@ -193,6 +193,54 @@ class SeedTerrainSource(
         out: IntArray,
     ): Int
 
+    /**
+     * 批量取群系 ID（2026-12-12）。
+     *
+     * 一次调用算整片，复用同一个 Generator。
+     *
+     * ⚠️ 不要逐点调用 [biomeAt]：那个每点都要重建整套噪声生成器，
+     * 一片 128×128 就是 16384 次重建，实测两秒以上。
+     *
+     * @param blockX/blockZ 左上角方块坐标
+     * @param cells 每边采样点数
+     * @param blocksPerCell 每格方块数（只支持 1/4/16/64/256）
+     * @return 群系 ID 数组（长度 cells*cells，行优先）；失败返回 null
+     */
+    fun biomeGrid(
+        blockX: Int,
+        blockZ: Int,
+        cells: Int,
+        blocksPerCell: Int,
+    ): IntArray? {
+        if (!available) return null
+        val out = IntArray(cells * cells)
+        val rc = try {
+            nativeBiomeGrid(
+                seed, mcLevel, dimensionOverride,
+                blockX, blockZ, cells, blocksPerCell, out,
+            )
+        } catch (_: Throwable) {
+            -1
+        }
+        return if (rc == 0) out else null
+    }
+
+    /** 单点群系 ID；只用于长按读数这类低频查询。 */
+    fun biomeAt(blockX: Int, blockZ: Int): Int {
+        if (!available) return -1
+        return try {
+            nativeBiomeAt(seed, mcLevel, dimensionOverride, blockX, blockZ)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    private external fun nativeBiomeGrid(
+        seed: Long, mcLevel: Int, dim: Int,
+        blockX: Int, blockZ: Int, cells: Int, blocksPerCell: Int,
+        out: IntArray,
+    ): Int
+
     private external fun nativeBiomeAt(
         seed: Long, mcLevel: Int, dim: Int, blockX: Int, blockZ: Int,
     ): Int
