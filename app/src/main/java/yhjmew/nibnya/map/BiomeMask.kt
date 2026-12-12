@@ -41,7 +41,7 @@ class BiomeMask(
          * 2 表示遮罩分辨率是屏幕的一半。群系边界本来就是一格 4 方块
          * 以上的量级，再细没有意义，只会让耗时翻倍。
          */
-        private const val SAMPLE_STEP = 2
+        const val SAMPLE_STEP = 2
 
         /** 遮罩颜色：半透明黑 + 轻微去饱和。 */
         private const val MASK_COLOR = 0x8C000000.toInt()
@@ -180,8 +180,34 @@ class BiomeMask(
 
         val bmp = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888)
         bmp.setPixels(pixels, 0, cols, 0, 0, cols, rows)
+
+        /*
+         * 记下这张位图对应的「左上角方块坐标」和「每像素多少方块」。
+         *
+         * 绘制端必须用这两个值把位图贴回世界坐标 —— 直接拉伸铺满
+         * 屏幕的话，地图一移动遮罩就停在原地，灰色会盖到错误的位置
+         * （用户 2026-12-12 反馈「遮罩是静止的，不会跟着地图走」）。
+         */
+        originX = left
+        originZ = top
+        blocksPerPixel = bpp * step
+
         return bmp
     }
+
+    /** 最近一次生成的遮罩对应的左上角方块坐标与缩放。 */
+    @Volatile
+    var originX: Int = 0
+        private set
+
+    @Volatile
+    var originZ: Int = 0
+        private set
+
+    /** 一个遮罩像素代表多少方块。 */
+    @Volatile
+    var blocksPerPixel: Float = 0f
+        private set
 
     /** cubiomes 只接受这几个采样档位，取最接近的。 */
     private fun pickScale(target: Float): Int = when {

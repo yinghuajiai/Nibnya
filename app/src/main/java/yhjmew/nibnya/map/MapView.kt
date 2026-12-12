@@ -356,12 +356,26 @@ class MapView @JvmOverloads constructor(
         }
 
         val bmp = maskBmp ?: return
-        val dst = android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat())
+        val bppMask = mask.blocksPerPixel
+        if (bppMask <= 0f) return
+
         /*
-         * 按视口位移重新对齐：位图是按旧视口算的，这里用 src 裁剪
-         * 或直接拉伸都不合适 —— 简单起见，位移超过半屏才重算，
-         * 小幅拖动时直接铺满（误差在一两个遮罩像素级别，看不出来）。
+         * 把遮罩贴回世界坐标（2026-12-12 修）。
+         *
+         * 位图是按「某个方块原点 + 每像素 N 方块」算出来的，
+         * 这里按当前视口反算它在屏幕上的位置。
+         *
+         * ⚠️ 不能直接拉伸铺满屏幕：那样地图一平移，遮罩会停在原地，
+         * 灰色盖到错误的群系上（玩家走过的地方本来应该是樱花林，
+         * 却被盖成灰的）。
          */
+        val cxPx = w / 2f
+        val cyPx = h / 2f
+        val sx = cxPx + ((mask.originX - centerX) / this.bpp).toFloat()
+        val sy = cyPx + ((mask.originZ - centerZ) / this.bpp).toFloat()
+        val size = (bmp.width * bppMask / this.bpp).toFloat()
+
+        val dst = android.graphics.RectF(sx, sy, sx + size, sy + size)
         maskPaint.alpha = 255
         canvas.drawBitmap(bmp, null, dst, maskPaint)
     }
