@@ -300,6 +300,9 @@ class MapView @JvmOverloads constructor(
     @Volatile
     private var maskBusy = false
 
+    /** 遮罩诊断日志计数。 */
+    private var maskLogCount = 0
+
     private val maskPaint = Paint().apply {
         isAntiAlias = false
         isFilterBitmap = true
@@ -349,6 +352,20 @@ class MapView @JvmOverloads constructor(
                         maskCenterX = cx
                         maskCenterZ = cz
                         maskBusy = false
+                        /*
+                         * 遮罩算不出来时必须留下痕迹（2026-12-12）。
+                         *
+                         * 之前失败是完全静默的：用户看到「怎么调都没有
+                         * 遮罩」，日志里也什么都没有，只能靠猜。
+                         */
+                        if (maskLogCount < 6) {
+                            maskLogCount++
+                            val got = if (bmp != null) "有 ${bmp.width}x${bmp.height}" else "无"
+                            yhjmew.nibnya.util.AppLogger.info(
+                                "BiomeMask",
+                                "生成=$got bpp=$bb 视口=${ww}x${hh} 中心=${cx.toInt()},${cz.toInt()}"
+                            )
+                        }
                         invalidate()
                     }
                 }
