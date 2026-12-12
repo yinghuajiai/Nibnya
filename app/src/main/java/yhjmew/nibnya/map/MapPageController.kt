@@ -673,8 +673,16 @@ class MapPageController(
      * 实体是存档快照，进页面扫一次就够。
      */
     private fun loadEntities(s: MapSession, dim: Int) {
+        /*
+         * ⚠️ 这里只能清实体，**绝不能碰群系遮罩**（2026-12-12）。
+         *
+         * 这个坑复发过两次：上一次是 setBiomeSource(null)，改名成
+         * setBiomeMask 之后又原样带过来了。loadEntities 紧跟在
+         * openWorld 之后执行，会把刚挂好的遮罩清成 null ——
+         * 表现就是「怎么调都完全没有遮罩，日志里连一行都没有」
+         * （drawBiomeMask 第一行就 return 了）。
+         */
         mapView?.setEntities(emptyList())
-        mapView?.setBiomeMask(null)
         activity.lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) {
                 try {
